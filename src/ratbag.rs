@@ -30,6 +30,86 @@ impl ProfileInfo {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BatteryStatus {
+    Unknown,
+    Discharging,
+    Charging,
+    Full,
+}
+
+impl From<u32> for BatteryStatus {
+    fn from(value: u32) -> Self {
+        match value {
+            1 => Self::Discharging,
+            2 => Self::Charging,
+            3 => Self::Full,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+impl BatteryStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unknown => "unknown",
+            Self::Discharging => "discharging",
+            Self::Charging => "charging",
+            Self::Full => "full",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BatteryInfo {
+    pub level: i32,
+    pub status: BatteryStatus,
+    pub voltage: u32,
+}
+
+impl BatteryInfo {
+    pub fn display_short(&self) -> String {
+        let level = if self.level >= 0 {
+            format!("{}%", self.level)
+        } else {
+            "?%".to_string()
+        };
+        match self.status {
+            BatteryStatus::Charging => format!("{level} charging"),
+            BatteryStatus::Full => format!("{level} full"),
+            _ => level,
+        }
+    }
+
+    pub fn display_detail(&self) -> String {
+        let level = if self.level >= 0 {
+            format!("{}%", self.level)
+        } else {
+            "unknown".to_string()
+        };
+        let mut details = vec![self.status.as_str().to_string()];
+        if self.voltage > 0 {
+            details.push(format!("{:.2} V", self.voltage as f64 / 1000.0));
+        }
+        format!("{level} ({})", details.join(", "))
+    }
+
+    pub fn icon_name(&self) -> &'static str {
+        let charging = matches!(self.status, BatteryStatus::Charging);
+        match (self.level, charging) {
+            (l, true) if l >= 90 => "battery-full-charging",
+            (l, true) if l >= 50 => "battery-good-charging",
+            (l, true) if l >= 20 => "battery-low-charging",
+            (l, true) if l >= 0 => "battery-caution-charging",
+            (l, false) if l >= 90 => "battery-full",
+            (l, false) if l >= 50 => "battery-good",
+            (l, false) if l >= 20 => "battery-low",
+            (l, false) if l >= 0 => "battery-caution",
+            _ => "battery-missing",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceInfo {
     pub path: String,
@@ -37,6 +117,7 @@ pub struct DeviceInfo {
     pub model: String,
     pub device_type: u32,
     pub profiles: Vec<ProfileInfo>,
+    pub battery: Option<BatteryInfo>,
 }
 
 impl DeviceInfo {
@@ -89,6 +170,8 @@ trait Device {
     fn profiles(&self) -> zbus::Result<Vec<OwnedObjectPath>>;
 
     fn commit(&self) -> zbus::Result<u32>;
+
+    fn get_battery(&self) -> zbus::Result<(i32, u32, u32)>;
 }
 
 #[proxy(
@@ -179,12 +262,25 @@ async fn fetch_device(conn: &Connection, dev_path: OwnedObjectPath) -> Result<De
 
     profiles.sort_by_key(|p| p.index);
 
+    let battery = match device.get_battery().await {
+        Ok((level, status, voltage)) => Some(BatteryInfo {
+            level,
+            status: BatteryStatus::from(status),
+            voltage,
+        }),
+        Err(err) => {
+            debug!("Battery query unavailable for {name}: {err}");
+            None
+        }
+    };
+
     Ok(DeviceInfo {
         path: dev_path.as_str().to_string(),
         name,
         model,
         device_type,
         profiles,
+        battery,
     })
 }
 

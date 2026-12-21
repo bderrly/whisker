@@ -75,10 +75,16 @@ impl Tray for RatbagTray {
         match &self.state {
             RatbagState::Unavailable(_) => "Ratbag (disconnected)".to_string(),
             RatbagState::Connected(devices) => match devices.first() {
-                Some(dev) => match dev.active_profile() {
-                    Some(prof) => format!("{} — {}", dev.name, prof.display_name()),
-                    None => dev.name.clone(),
-                },
+                Some(dev) => {
+                    let base = match dev.active_profile() {
+                        Some(prof) => format!("{} — {}", dev.name, prof.display_name()),
+                        None => dev.name.clone(),
+                    };
+                    match dev.battery {
+                        Some(batt) => format!("{base} ({})", batt.display_short()),
+                        None => base,
+                    }
+                }
                 None => "Ratbag (no devices)".to_string(),
             },
         }
@@ -111,12 +117,26 @@ impl Tray for RatbagTray {
                     lines.push("No active profile".to_string());
                 }
 
+                if let Some(batt) = primary.battery {
+                    lines.push(format!("Battery: {}", batt.display_detail()));
+                }
+
                 for extra in devices.iter().skip(1) {
                     let active = extra
                         .active_profile()
                         .map(|p| p.display_name())
                         .unwrap_or_else(|| "None".to_string());
-                    lines.push(format!("{}: {}", extra.name, active));
+                    match extra.battery {
+                        Some(batt) => {
+                            lines.push(format!(
+                                "{}: {} ({})",
+                                extra.name,
+                                active,
+                                batt.display_short()
+                            ));
+                        }
+                        None => lines.push(format!("{}: {}", extra.name, active)),
+                    }
                 }
 
                 ToolTip {
@@ -172,6 +192,18 @@ impl Tray for RatbagTray {
                         }
                         .into(),
                     );
+
+                    if let Some(batt) = device.battery {
+                        items.push(
+                            StandardItem {
+                                label: format!("Battery: {}", batt.display_detail()),
+                                icon_name: batt.icon_name().to_string(),
+                                enabled: false,
+                                ..Default::default()
+                            }
+                            .into(),
+                        );
+                    }
 
                     if device.profiles.is_empty() {
                         items.push(

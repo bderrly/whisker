@@ -6,6 +6,7 @@ use anyhow::{Context, Result};
 use ksni::TrayMethods;
 use ratbag::{RatbagState, activate_profile, fetch_state, watch_dbus_signals};
 use std::process::Stdio;
+use std::time::Duration;
 use tokio::process::Command;
 use tokio::sync::mpsc;
 use tracing::{error, info, warn};
@@ -47,12 +48,18 @@ async fn main() -> Result<()> {
     });
 
     let mut current_state = initial_state;
+    let mut poll_interval = tokio::time::interval(Duration::from_secs(60));
+    poll_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    poll_interval.tick().await;
 
     loop {
         tokio::select! {
             _ = tokio::signal::ctrl_c() => {
                 info!("Received SIGINT, shutting down");
                 break;
+            }
+            _ = poll_interval.tick() => {
+                refresh_tray(&system_conn, &handle, &mut current_state).await;
             }
             Some(()) = refresh_rx.recv() => {
                 // Drain any queued duplicate refresh notifications.
