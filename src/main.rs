@@ -4,7 +4,9 @@ mod tray;
 
 use anyhow::{Context, Result};
 use ksni::TrayMethods;
-use ratbag::{RatbagState, activate_profile, fetch_state, watch_dbus_signals};
+use ratbag::{
+    RatbagState, activate_profile, activate_resolution, fetch_state, watch_dbus_signals,
+};
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::process::Command;
@@ -13,6 +15,8 @@ use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 use tray::{RatbagTray, TrayCommand};
 use zbus::Connection;
+
+const BATTERY_POLL_INTERVAL: Duration = Duration::from_secs(60);
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -48,9 +52,9 @@ async fn main() -> Result<()> {
     });
 
     let mut current_state = initial_state;
-    let mut poll_interval = tokio::time::interval(Duration::from_secs(60));
-    poll_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    poll_interval.tick().await;
+    let mut poll_interval = tokio::time::interval(BATTERY_POLL_INTERVAL);
+    poll_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    poll_interval.tick().await; // consume immediate first tick
 
     loop {
         tokio::select! {
@@ -71,6 +75,12 @@ async fn main() -> Result<()> {
                     TrayCommand::ActivateProfile { device_path, profile_path } => {
                         if let Err(err) = activate_profile(&system_conn, &device_path, &profile_path).await {
                             error!("Failed to activate profile: {err:#}");
+                        }
+                        refresh_tray(&system_conn, &handle, &mut current_state).await;
+                    }
+                    TrayCommand::ActivateResolution { device_path, resolution_path } => {
+                        if let Err(err) = activate_resolution(&system_conn, &device_path, &resolution_path).await {
+                            error!("Failed to activate resolution: {err:#}");
                         }
                         refresh_tray(&system_conn, &handle, &mut current_state).await;
                     }

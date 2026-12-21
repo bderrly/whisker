@@ -1,5 +1,5 @@
 use crate::icon;
-use crate::ratbag::{DeviceInfo, ProfileInfo, RatbagState};
+use crate::ratbag::{DeviceInfo, ProfileInfo, RatbagState, ResolutionInfo};
 use ksni::menu::{RadioGroup, RadioItem, StandardItem};
 use ksni::{Category, Icon, MenuItem, ToolTip, Tray};
 use tokio::sync::mpsc;
@@ -9,6 +9,10 @@ pub enum TrayCommand {
     ActivateProfile {
         device_path: String,
         profile_path: String,
+    },
+    ActivateResolution {
+        device_path: String,
+        resolution_path: String,
     },
     CycleProfile {
         delta: i32,
@@ -60,6 +64,17 @@ impl RatbagTray {
             base
         }
     }
+
+    fn format_resolution_label(res: &ResolutionInfo) -> String {
+        let base = res.format_dpi();
+        if res.is_disabled {
+            format!("{base} (disabled)")
+        } else if res.is_default {
+            format!("{base} (default)")
+        } else {
+            base
+        }
+    }
 }
 
 impl Tray for RatbagTray {
@@ -75,16 +90,10 @@ impl Tray for RatbagTray {
         match &self.state {
             RatbagState::Unavailable(_) => "Ratbag (disconnected)".to_string(),
             RatbagState::Connected(devices) => match devices.first() {
-                Some(dev) => {
-                    let base = match dev.active_profile() {
-                        Some(prof) => format!("{} — {}", dev.name, prof.display_name()),
-                        None => dev.name.clone(),
-                    };
-                    match dev.battery {
-                        Some(batt) => format!("{base} ({})", batt.display_short()),
-                        None => base,
-                    }
-                }
+                Some(dev) => match dev.active_profile() {
+                    Some(prof) => format!("{} — {}", dev.name, prof.display_name()),
+                    None => dev.name.clone(),
+                },
                 None => "Ratbag (no devices)".to_string(),
             },
         }
@@ -112,31 +121,35 @@ impl Tray for RatbagTray {
                 let mut lines = Vec::new();
 
                 if let Some(active) = primary.active_profile() {
-                    lines.push(format!("Active profile: {}", active.display_name()));
+                    lines.push(format!("Profile: {}", active.display_name()));
+                    if let Some(res) = active.active_resolution() {
+                        lines.push(format!("DPI: {}", res.format_dpi()));
+                    }
                 } else {
                     lines.push("No active profile".to_string());
                 }
 
-                if let Some(batt) = primary.battery {
-                    lines.push(format!("Battery: {}", batt.display_detail()));
+                if let Some(battery) = &primary.battery {
+                    lines.push(format!("Battery: {}", battery.format_summary()));
                 }
 
                 for extra in devices.iter().skip(1) {
-                    let active = extra
-                        .active_profile()
-                        .map(|p| p.display_name())
-                        .unwrap_or_else(|| "None".to_string());
-                    match extra.battery {
-                        Some(batt) => {
-                            lines.push(format!(
-                                "{}: {} ({})",
-                                extra.name,
-                                active,
-                                batt.display_short()
-                            ));
+                    let mut parts = Vec::new();
+                    if let Some(prof) = extra.active_profile() {
+                        parts.push(prof.display_name());
+                        if let Some(res) = prof.active_resolution() {
+                            parts.push(res.format_dpi());
                         }
-                        None => lines.push(format!("{}: {}", extra.name, active)),
                     }
+                    if let Some(battery) = &extra.battery {
+                        parts.push(format!("Battery {}", battery.format_summary()));
+                    }
+                    let summary = if parts.is_empty() {
+                        "No active profile".to_string()
+                    } else {
+                        parts.join(" · ")
+                    };
+                    lines.push(format!("{}: {summary}", extra.name));
                 }
 
                 ToolTip {
@@ -193,11 +206,10 @@ impl Tray for RatbagTray {
                         .into(),
                     );
 
-                    if let Some(batt) = device.battery {
+                    if let Some(battery) = &device.battery {
                         items.push(
                             StandardItem {
-                                label: format!("Battery: {}", batt.display_detail()),
-                                icon_name: batt.icon_name().to_string(),
+                                label: format!("Battery: {}", battery.format_summary()),
                                 enabled: false,
                                 ..Default::default()
                             }
@@ -250,6 +262,64 @@ impl Tray for RatbagTray {
                         }
                         .into(),
                     );
+
+                    if let Some(active_profile) = device.active_profile() {
+                        if !active_profile.resolutions.is_empty() {
+                            items.push(MenuItem::Separator);
+
+                            let dpi_header = match active_profile.active_resolution() {
+                                Some(res) => format!("DPI ({})", res.format_dpi()),
+                                None => "DPI".to_string(),
+                            };
+                            items.push(
+                                StandardItem {
+                                    label: dpi_header,
+                                    enabled: false,
+                                    ..Default::default()
+                                }
+                                .into(),
+                            );
+
+                            let selected_res = active_profile
+                                .resolutions
+                                .iter()
+                                .position(|r| r.is_active)
+                                .unwrap_or(0);
+                            let res_device_path = device.path.clone();
+                            let res_paths: Vec<String> = active_profile
+                                .resolutions
+                                .iter()
+                                .map(|r| r.path.clone())
+                                .collect();
+                            let res_options: Vec<RadioItem> = active_profile
+                                .resolutions
+                                .iter()
+                                .map(|r| RadioItem {
+                                    label: Self::format_resolution_label(r),
+                                    enabled: !r.is_disabled,
+                                    ..Default::default()
+                                })
+                                .collect();
+
+                            items.push(
+                                RadioGroup {
+                                    selected: selected_res,
+                                    select: Box::new(move |this: &mut Self, idx: usize| {
+                                        if let Some(resolution_path) = res_paths.get(idx) {
+                                            let _ = this.cmd_tx.send(
+                                                TrayCommand::ActivateResolution {
+                                                    device_path: res_device_path.clone(),
+                                                    resolution_path: resolution_path.clone(),
+                                                },
+                                            );
+                                        }
+                                    }),
+                                    options: res_options,
+                                }
+                                .into(),
+                            );
+                        }
+                    }
                 }
             }
         }

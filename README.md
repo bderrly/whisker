@@ -7,8 +7,8 @@ Designed for Wayland compositors (like Hyprland with Waybar/AGS/Ironbar) and any
 ## Features
 
 - Displays the active profile number directly in a dynamically rendered tray icon badge.
-- Shows the device name and active profile name in the tray tooltip.
-- Right-click menu lists all profiles for each connected ratbag device as radio items and switches profiles immediately (`SetActive` + `Commit`).
+- Shows the device name, active profile, active DPI, and battery status (when supported by `ratbagd`) in the tray tooltip.
+- Right-click menu lists all profiles and active-profile DPI presets for each connected ratbag device as radio items (`SetActive` + `Commit`).
 - Scroll on the tray icon to cycle through enabled profiles.
 - Reacts live to `ratbagd` D-Bus events (profile switches from Piper/`ratbagctl`, device hotplug/unplug, `ratbagd` restarts).
 - Includes quick actions to **Open Piper…**, **Refresh**, or **Quit**.

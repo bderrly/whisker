@@ -1,34 +1,15 @@
 use anyhow::{Context, Result};
 use futures_util::StreamExt;
+use std::fmt;
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 use zbus::fdo::DBusProxy;
-use zbus::zvariant::OwnedObjectPath;
+use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 use zbus::{Connection, MatchRule, MessageStream, proxy};
 
 pub const RATBAG_SERVICE: &str = "org.freedesktop.ratbag1";
 pub const RATBAG_PATH: &str = "/org/freedesktop/ratbag1";
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProfileInfo {
-    pub path: String,
-    pub index: u32,
-    pub name: String,
-    pub disabled: bool,
-    pub is_active: bool,
-}
-
-impl ProfileInfo {
-    pub fn display_name(&self) -> String {
-        let trimmed = self.name.trim();
-        if trimmed.is_empty() {
-            format!("Profile {}", self.index + 1)
-        } else {
-            trimmed.to_string()
-        }
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BatteryStatus {
@@ -49,64 +30,87 @@ impl From<u32> for BatteryStatus {
     }
 }
 
-impl BatteryStatus {
-    pub fn as_str(self) -> &'static str {
+impl fmt::Display for BatteryStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Unknown => "unknown",
-            Self::Discharging => "discharging",
-            Self::Charging => "charging",
-            Self::Full => "full",
+            Self::Unknown => write!(f, "Unknown"),
+            Self::Discharging => write!(f, "Discharging"),
+            Self::Charging => write!(f, "Charging"),
+            Self::Full => write!(f, "Full"),
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BatteryInfo {
+    /// Charge percentage 0..=100, or negative if unknown.
     pub level: i32,
     pub status: BatteryStatus,
-    pub voltage: u32,
+    /// Voltage in millivolts, or 0 if unavailable.
+    pub voltage_mv: u32,
 }
 
 impl BatteryInfo {
-    pub fn display_short(&self) -> String {
-        let level = if self.level >= 0 {
-            format!("{}%", self.level)
+    pub fn format_summary(&self) -> String {
+        let level_part = if (0..=100).contains(&self.level) {
+            Some(format!("{}%", self.level))
+        } else if self.voltage_mv > 0 {
+            Some(format!("{:.2}V", self.voltage_mv as f32 / 1000.0))
         } else {
-            "?%".to_string()
+            None
         };
-        match self.status {
-            BatteryStatus::Charging => format!("{level} charging"),
-            BatteryStatus::Full => format!("{level} full"),
-            _ => level,
+
+        match (level_part, self.status) {
+            (Some(lvl), BatteryStatus::Unknown) => lvl,
+            (Some(lvl), status) => format!("{lvl} ({status})"),
+            (None, status) => status.to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolutionInfo {
+    pub path: String,
+    pub index: u32,
+    pub dpi_x: u32,
+    pub dpi_y: u32,
+    pub is_active: bool,
+    pub is_default: bool,
+    pub is_disabled: bool,
+}
+
+impl ResolutionInfo {
+    pub fn format_dpi(&self) -> String {
+        if self.dpi_x == self.dpi_y {
+            format!("{} DPI", self.dpi_x)
+        } else {
+            format!("{}×{} DPI", self.dpi_x, self.dpi_y)
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileInfo {
+    pub path: String,
+    pub index: u32,
+    pub name: String,
+    pub disabled: bool,
+    pub is_active: bool,
+    pub resolutions: Vec<ResolutionInfo>,
+}
+
+impl ProfileInfo {
+    pub fn display_name(&self) -> String {
+        let trimmed = self.name.trim();
+        if trimmed.is_empty() {
+            format!("Profile {}", self.index + 1)
+        } else {
+            trimmed.to_string()
         }
     }
 
-    pub fn display_detail(&self) -> String {
-        let level = if self.level >= 0 {
-            format!("{}%", self.level)
-        } else {
-            "unknown".to_string()
-        };
-        let mut details = vec![self.status.as_str().to_string()];
-        if self.voltage > 0 {
-            details.push(format!("{:.2} V", self.voltage as f64 / 1000.0));
-        }
-        format!("{level} ({})", details.join(", "))
-    }
-
-    pub fn icon_name(&self) -> &'static str {
-        let charging = matches!(self.status, BatteryStatus::Charging);
-        match (self.level, charging) {
-            (l, true) if l >= 90 => "battery-full-charging",
-            (l, true) if l >= 50 => "battery-good-charging",
-            (l, true) if l >= 20 => "battery-low-charging",
-            (l, true) if l >= 0 => "battery-caution-charging",
-            (l, false) if l >= 90 => "battery-full",
-            (l, false) if l >= 50 => "battery-good",
-            (l, false) if l >= 20 => "battery-low",
-            (l, false) if l >= 0 => "battery-caution",
-            _ => "battery-missing",
-        }
+    pub fn active_resolution(&self) -> Option<&ResolutionInfo> {
+        self.resolutions.iter().find(|r| r.is_active)
     }
 }
 
@@ -191,6 +195,32 @@ trait Profile {
     #[zbus(property)]
     fn is_active(&self) -> zbus::Result<bool>;
 
+    #[zbus(property)]
+    fn resolutions(&self) -> zbus::Result<Vec<OwnedObjectPath>>;
+
+    fn set_active(&self) -> zbus::Result<u32>;
+}
+
+#[proxy(
+    interface = "org.freedesktop.ratbag1.Resolution",
+    default_service = "org.freedesktop.ratbag1"
+)]
+trait Resolution {
+    #[zbus(property)]
+    fn index(&self) -> zbus::Result<u32>;
+
+    #[zbus(property)]
+    fn is_active(&self) -> zbus::Result<bool>;
+
+    #[zbus(property)]
+    fn is_default(&self) -> zbus::Result<bool>;
+
+    #[zbus(property)]
+    fn is_disabled(&self) -> zbus::Result<bool>;
+
+    #[zbus(property)]
+    fn resolution(&self) -> zbus::Result<OwnedValue>;
+
     fn set_active(&self) -> zbus::Result<u32>;
 }
 
@@ -239,6 +269,18 @@ async fn fetch_device(conn: &Connection, dev_path: OwnedObjectPath) -> Result<De
     let device_type = device.device_type().await.unwrap_or(0);
     let profile_paths = device.profiles().await.context("read Device.Profiles")?;
 
+    let battery = match device.get_battery().await {
+        Ok((level, status, voltage_mv)) => Some(BatteryInfo {
+            level,
+            status: BatteryStatus::from(status),
+            voltage_mv,
+        }),
+        Err(err) => {
+            debug!("Battery unavailable for {}: {err}", dev_path.as_str());
+            None
+        }
+    };
+
     let mut profiles = Vec::with_capacity(profile_paths.len());
     for prof_path in profile_paths {
         let profile = ProfileProxy::builder(conn)
@@ -250,6 +292,15 @@ async fn fetch_device(conn: &Connection, dev_path: OwnedObjectPath) -> Result<De
         let prof_name = profile.name().await.unwrap_or_default();
         let disabled = profile.disabled().await.unwrap_or(false);
         let is_active = profile.is_active().await.unwrap_or(false);
+        let res_paths = profile.resolutions().await.unwrap_or_default();
+
+        let mut resolutions = Vec::with_capacity(res_paths.len());
+        for res_path in res_paths {
+            if let Ok(res) = fetch_resolution(conn, res_path, resolutions.len() as u32).await {
+                resolutions.push(res);
+            }
+        }
+        resolutions.sort_by_key(|r| r.index);
 
         profiles.push(ProfileInfo {
             path: prof_path.as_str().to_string(),
@@ -257,22 +308,11 @@ async fn fetch_device(conn: &Connection, dev_path: OwnedObjectPath) -> Result<De
             name: prof_name,
             disabled,
             is_active,
+            resolutions,
         });
     }
 
     profiles.sort_by_key(|p| p.index);
-
-    let battery = match device.get_battery().await {
-        Ok((level, status, voltage)) => Some(BatteryInfo {
-            level,
-            status: BatteryStatus::from(status),
-            voltage,
-        }),
-        Err(err) => {
-            debug!("Battery query unavailable for {name}: {err}");
-            None
-        }
-    };
 
     Ok(DeviceInfo {
         path: dev_path.as_str().to_string(),
@@ -282,6 +322,69 @@ async fn fetch_device(conn: &Connection, dev_path: OwnedObjectPath) -> Result<De
         profiles,
         battery,
     })
+}
+
+async fn fetch_resolution(
+    conn: &Connection,
+    res_path: OwnedObjectPath,
+    fallback_index: u32,
+) -> Result<ResolutionInfo> {
+    let proxy = ResolutionProxy::builder(conn)
+        .path(res_path.clone())?
+        .build()
+        .await?;
+
+    let index = proxy.index().await.unwrap_or(fallback_index);
+    let is_active = proxy.is_active().await.unwrap_or(false);
+    let is_default = proxy.is_default().await.unwrap_or(false);
+    let is_disabled = proxy.is_disabled().await.unwrap_or(false);
+    let (dpi_x, dpi_y) = match proxy.resolution().await {
+        Ok(v) => match parse_resolution_value(&v) {
+            Some(pair) => pair,
+            None => {
+                warn!("Unexpected Resolution variant for {}: {v:?}", res_path.as_str());
+                (0, 0)
+            }
+        },
+        Err(err) => {
+            debug!("Failed to read Resolution for {}: {err}", res_path.as_str());
+            (0, 0)
+        }
+    };
+
+    Ok(ResolutionInfo {
+        path: res_path.as_str().to_string(),
+        index,
+        dpi_x,
+        dpi_y,
+        is_active,
+        is_default,
+        is_disabled,
+    })
+}
+
+/// Parses `org.freedesktop.ratbag1.Resolution.Resolution`, which is a D-Bus
+/// variant holding either `u32` (coupled X/Y) or `(u32, u32)` (separate X/Y).
+/// Because `Properties.Get` wraps property values in an outer variant, the
+/// decoded `OwnedValue` can contain a nested `Value::Value(...)`.
+fn parse_resolution_value(val: &Value<'_>) -> Option<(u32, u32)> {
+    match val {
+        Value::Value(inner) => parse_resolution_value(inner),
+        Value::U32(dpi) => Some((*dpi, *dpi)),
+        Value::U16(dpi) => Some((*dpi as u32, *dpi as u32)),
+        Value::I32(dpi) if *dpi >= 0 => Some((*dpi as u32, *dpi as u32)),
+        Value::Structure(s) => {
+            let fields = s.fields();
+            if fields.len() == 2 {
+                let (x, _) = parse_resolution_value(&fields[0])?;
+                let (y, _) = parse_resolution_value(&fields[1])?;
+                Some((x, y))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
 }
 
 pub async fn activate_profile(
@@ -300,6 +403,36 @@ pub async fn activate_profile(
         anyhow::bail!("Profile.SetActive returned error code {ret}");
     }
 
+    commit_device(conn, device_path).await?;
+    info!("Activated profile {profile_path} on {device_path}");
+    Ok(())
+}
+
+pub async fn activate_resolution(
+    conn: &Connection,
+    device_path: &str,
+    resolution_path: &str,
+) -> Result<()> {
+    let resolution = ResolutionProxy::builder(conn)
+        .path(resolution_path)?
+        .build()
+        .await
+        .context("build Resolution proxy")?;
+
+    let ret = resolution
+        .set_active()
+        .await
+        .context("call Resolution.SetActive")?;
+    if ret != 0 {
+        anyhow::bail!("Resolution.SetActive returned error code {ret}");
+    }
+
+    commit_device(conn, device_path).await?;
+    info!("Activated resolution {resolution_path} on {device_path}");
+    Ok(())
+}
+
+async fn commit_device(conn: &Connection, device_path: &str) -> Result<()> {
     let device = DeviceProxy::builder(conn)
         .path(device_path)?
         .build()
@@ -310,8 +443,6 @@ pub async fn activate_profile(
     if commit_ret != 0 {
         anyhow::bail!("Device.Commit returned error code {commit_ret}");
     }
-
-    info!("Activated profile {profile_path} on {device_path}");
     Ok(())
 }
 
@@ -374,5 +505,74 @@ pub async fn watch_dbus_signals(conn: Connection, refresh_tx: mpsc::UnboundedSen
             tokio::time::sleep(Duration::from_millis(60)).await;
             let _ = refresh_tx.send(());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_battery_summaries() {
+        let b1 = BatteryInfo {
+            level: 85,
+            status: BatteryStatus::Discharging,
+            voltage_mv: 4050,
+        };
+        assert_eq!(b1.format_summary(), "85% (Discharging)");
+
+        let b2 = BatteryInfo {
+            level: 100,
+            status: BatteryStatus::Full,
+            voltage_mv: 0,
+        };
+        assert_eq!(b2.format_summary(), "100% (Full)");
+
+        let b3 = BatteryInfo {
+            level: -1,
+            status: BatteryStatus::Charging,
+            voltage_mv: 4120,
+        };
+        assert_eq!(b3.format_summary(), "4.12V (Charging)");
+    }
+
+    #[test]
+    fn formats_dpi_single_and_xy() {
+        let r1 = ResolutionInfo {
+            path: "/r0".into(),
+            index: 0,
+            dpi_x: 1600,
+            dpi_y: 1600,
+            is_active: true,
+            is_default: true,
+            is_disabled: false,
+        };
+        assert_eq!(r1.format_dpi(), "1600 DPI");
+
+        let r2 = ResolutionInfo {
+            path: "/r1".into(),
+            index: 1,
+            dpi_x: 1600,
+            dpi_y: 1200,
+            is_active: false,
+            is_default: false,
+            is_disabled: false,
+        };
+        assert_eq!(r2.format_dpi(), "1600×1200 DPI");
+    }
+
+    #[test]
+    fn parses_flat_and_nested_resolution_variants() {
+        let flat_u32 = Value::U32(800);
+        assert_eq!(parse_resolution_value(&flat_u32), Some((800, 800)));
+
+        let nested_u32 = Value::Value(Box::new(Value::U32(1600)));
+        assert_eq!(parse_resolution_value(&nested_u32), Some((1600, 1600)));
+
+        let flat_xy = Value::from((1600u32, 1200u32));
+        assert_eq!(parse_resolution_value(&flat_xy), Some((1600, 1200)));
+
+        let nested_xy = Value::Value(Box::new(Value::from((3200u32, 2400u32))));
+        assert_eq!(parse_resolution_value(&nested_xy), Some((3200, 2400)));
     }
 }
