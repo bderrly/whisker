@@ -1,4 +1,4 @@
-# ratbag-systray
+# whisker
 
 A lightweight Linux system tray applet for viewing and switching `libratbag` / `ratbagd` mouse profiles.
 
@@ -17,25 +17,41 @@ Designed for Wayland compositors (like Hyprland with Waybar/AGS/Ironbar) and any
 
 ```bash
 cargo build --release
-install -Dm755 target/release/ratbag-systray ~/.local/bin/ratbag-systray
+install -Dm755 target/release/whisker ~/.local/bin/whisker
 ```
 
 ## Autostart
 
-### Hyprland
+### XDG Autostart (desktop file)
 
-Add to `~/.config/hypr/hyprland.conf`:
+Install the `.desktop` entry (requires `whisker` on your session's `PATH`):
+
+```bash
+install -Dm644 contrib/whisker.desktop ~/.config/autostart/whisker.desktop
+```
+
+Most desktop environments pick this up automatically. On Hyprland:
+- If you launch Hyprland with **UWSM**, `xdg-desktop-autostart.target` starts it automatically.
+- Otherwise, run [`dex`](https://github.com/jceb/dex) in `~/.config/hypr/hyprland.conf`:
 
 ```ini
-exec-once = ~/.local/bin/ratbag-systray
+exec-once = dex --autostart --environment Hyprland
+```
+
+### Hyprland (direct)
+
+Alternatively, add to `~/.config/hypr/hyprland.conf`:
+
+```ini
+exec-once = ~/.local/bin/whisker
 ```
 
 ### systemd user service
 
 ```bash
-install -Dm644 contrib/ratbag-systray.service ~/.config/systemd/user/ratbag-systray.service
+install -Dm644 contrib/whisker.service ~/.config/systemd/user/whisker.service
 systemctl --user daemon-reload
-systemctl --user enable --now ratbag-systray.service
+systemctl --user enable --now whisker.service
 ```
 
 ## Logging
@@ -43,5 +59,5 @@ systemctl --user enable --now ratbag-systray.service
 Control verbosity with `RUST_LOG`:
 
 ```bash
-RUST_LOG=ratbag_systray=debug ratbag-systray
+RUST_LOG=whisker=debug whisker
 ```

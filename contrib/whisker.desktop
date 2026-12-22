@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Whisker
+Comment=System tray applet for switching libratbag/ratbagd mouse profiles
+Exec=whisker
+Terminal=false
+Categories=Utility;
+StartupNotify=false
+X-GNOME-Autostart-enabled=true

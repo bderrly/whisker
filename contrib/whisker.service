@@ -1,10 +1,10 @@
 [Unit]
-Description=Ratbag profile switcher system tray applet
+Description=Whisker ratbag profile switcher system tray applet
 PartOf=graphical-session.target
 After=graphical-session.target
 
 [Service]
-ExecStart=%h/.local/bin/ratbag-systray
+ExecStart=%h/.local/bin/whisker
 Restart=on-failure
 RestartSec=3
 
